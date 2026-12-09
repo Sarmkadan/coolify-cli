@@ -79,7 +79,8 @@ public sealed class ResilientHttpHandler : DelegatingHandler
             {
                 var response = await SendAttemptAsync(request, cancellationToken);
 
-                if (!IsTransientStatus(response.StatusCode))
+                if (!IsTransientStatus(response.StatusCode) ||
+                    (request.Method == HttpMethod.Get || request.Method == HttpMethod.Put || request.Method == HttpMethod.Delete))
                 {
                     OnSuccess();
                     if (attempt > 1)
