@@ -288,18 +288,26 @@ public class CoolifyApiClient
     }
 
     /// <summary>
-    /// Tests the connection to the Coolify API.
-    /// Returns false (rather than throwing) when the server is unreachable or the request times out.
-    /// Uses <see cref="CoolifyApiClientOptions.GetTimeoutSeconds"/> as the timeout.
+    /// Tests the connection to the Coolify API. Goes through the same <see cref="ResiliencePolicy"/>
+    /// as every other call, so a transient 502/503 during a deploy is retried before reporting failure.
+    /// Returns false (rather than throwing) when the server stays unreachable or the request times out.
+    /// Uses <see cref="CoolifyApiClientOptions.GetTimeoutSeconds"/> as the per-attempt timeout.
     /// </summary>
     /// <returns>True if connection is successful.</returns>
     public async Task<bool> TestConnectionAsync()
     {
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(_options.GetTimeoutSeconds));
-            using var response = await _httpClient.GetAsync(HealthEndpoint, cts.Token);
-            return response.IsSuccessStatusCode;
+            return await _resilience.ExecuteAsync<bool>(
+                async token =>
+                {
+                    using var response = await _httpClient.GetAsync(HealthEndpoint, token);
+                    return ResiliencePolicy.IsRetryableStatusCode(response.StatusCode)
+                        ? ResilientOutcome<bool>.Retry(false, GetRetryAfter(response))
+                        : ResilientOutcome<bool>.Final(response.IsSuccessStatusCode);
+                },
+                TimeSpan.FromSeconds(_options.GetTimeoutSeconds),
+                _ => false);
         }
         catch (TaskCanceledException)
         {

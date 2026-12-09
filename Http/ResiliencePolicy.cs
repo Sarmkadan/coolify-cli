@@ -20,6 +20,9 @@ public sealed class ResiliencePolicy
     private static readonly TimeSpan BaseDelay = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaxJitter = TimeSpan.FromMilliseconds(150);
 
+    /// <summary>Upper bound on a server-requested <c>Retry-After</c> delay, so a CLI call is never stalled for minutes.</summary>
+    private static readonly TimeSpan MaxServerDelay = TimeSpan.FromSeconds(30);
+
     private readonly CircuitBreaker _circuitBreaker;
     private readonly Random _jitterSource = new();
 
@@ -49,6 +52,8 @@ public sealed class ResiliencePolicy
     /// <param name="cancellationToken">Token that cancels the whole operation, including any pending retry delay.</param>
     /// <returns>The result of the first successful attempt, or the result of <paramref name="onUnavailable"/>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="send"/> or <paramref name="onUnavailable"/> is <c>null</c>.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is canceled by the caller.</exception>
+    /// <exception cref="Exception">Any non-transient exception thrown by <paramref name="send"/> is counted as a failure and rethrown.</exception>
     public async Task<T> ExecuteAsync<T>(
         Func<CancellationToken, Task<ResilientOutcome<T>>> send,
         TimeSpan perRequestTimeout,
@@ -63,13 +68,38 @@ public sealed class ResiliencePolicy
             return onUnavailable("Coolify API unreachable, circuit breaker open after repeated failures.");
         }
 
+        try
+        {
+            return await RunAttemptsAsync(send, perRequestTimeout, onUnavailable, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The caller abandoned the call; that says nothing about the server's health.
+            _circuitBreaker.Release();
+            throw;
+        }
+        catch (Exception)
+        {
+            // Unexpected failure: count it so a half-open trial cannot leave the circuit stuck.
+            _circuitBreaker.OnFailure();
+            throw;
+        }
+    }
+
+    private async Task<T> RunAttemptsAsync<T>(
+        Func<CancellationToken, Task<ResilientOutcome<T>>> send,
+        TimeSpan perRequestTimeout,
+        Func<string, T> onUnavailable,
+        CancellationToken cancellationToken)
+    {
         Exception? lastException = null;
-        TimeSpan? serverRequestedDelay = null;
 
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             attemptCts.CancelAfter(perRequestTimeout);
+
+            TimeSpan? serverRequestedDelay = null;
 
             try
             {
@@ -81,8 +111,8 @@ public sealed class ResiliencePolicy
                     return outcome.Result;
                 }
 
-                lastException = null;
                 serverRequestedDelay = outcome.RetryAfter;
+                lastException = null;
             }
             catch (HttpRequestException ex)
             {
@@ -99,7 +129,9 @@ public sealed class ResiliencePolicy
                 break;
             }
 
-            var delay = serverRequestedDelay ?? ComputeBackoffDelay(attempt);
+            var delay = serverRequestedDelay is { } requested
+                ? (requested <= MaxServerDelay ? requested : MaxServerDelay)
+                : ComputeBackoffDelay(attempt);
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         }
 
