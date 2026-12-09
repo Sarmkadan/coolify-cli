@@ -83,6 +83,7 @@
 <Compile Include="CoolifyStartupValidatorTests.cs" />
 <Compile Include="EnvironmentVariableBatchValidatorTests.cs" />
 <Compile Include="EnvFileParserTests.cs" />
+<Compile Include="CoolifyApiClientProcessResponseTests.cs" />
 </ItemGroup>
 
 <!-- Include remaining Models files -->

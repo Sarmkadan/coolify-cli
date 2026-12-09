@@ -265,18 +265,45 @@ public class CoolifyApiClient
         try
         {
             var contentAsString = await response.Content.ReadAsStringAsync();
+            var statusCode = (int)response.StatusCode;
 
             if (response.IsSuccessStatusCode)
             {
-                var data = JsonSerializer.Deserialize<T>(contentAsString, DeserializeOptions);
+                // Empty or whitespace body on success -> successful response with default data
+                if (string.IsNullOrWhiteSpace(contentAsString))
+                {
+                    var successResponse = ApiResponse<T>.SuccessResponse(default!);
+                    successResponse.StatusCode = statusCode;
+                    return successResponse;
+                }
 
-                return ApiResponse<T>.SuccessResponse(data!);
+                try
+                {
+                    var data = JsonSerializer.Deserialize<T>(contentAsString, DeserializeOptions);
+                    var successResponse = ApiResponse<T>.SuccessResponse(data!);
+                    successResponse.StatusCode = statusCode;
+                    return successResponse;
+                }
+                catch (JsonException ex)
+                {
+                    // JSON parse failure on 2xx - distinct message with HTTP status
+                    return ApiResponse<T>.ErrorResponse(
+                        $"Invalid JSON response from server (HTTP {statusCode}): {ex.Message}",
+                        statusCode);
+                }
             }
             else
             {
+                // Truncate very large or HTML error bodies
+                var message = contentAsString;
+                const int maxErrorLength = 500;
+                if (message.Length > maxErrorLength)
+                {
+                    message = message.Substring(0, maxErrorLength) + "... [truncated]";
+                }
                 return ApiResponse<T>.ErrorResponse(
-                    $"API error: {contentAsString}",
-                    (int)response.StatusCode);
+                    $"API error: {message}",
+                    statusCode);
             }
         }
         catch (Exception ex)
