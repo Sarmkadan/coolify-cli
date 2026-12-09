@@ -105,6 +105,19 @@ public sealed class CircuitBreaker
     }
 
     /// <summary>
+    /// Releases a half-open trial slot without recording an outcome. Used when the caller
+    /// abandons a call before the server could answer, so the abandoned call neither
+    /// closes nor re-opens the circuit and the next caller may trial the server.
+    /// </summary>
+    public void Release()
+    {
+        lock (_gate)
+        {
+            _halfOpenTrialInFlight = false;
+        }
+    }
+
+    /// <summary>
     /// Records a failed call. Trips the circuit open once the configured failure
     /// threshold is reached; re-opens it immediately if a half-open trial call fails.
     /// </summary>
