@@ -19,7 +19,7 @@ public class SecretMaskerTests
     {
         var result = _masker.MaskSecret("hunter222", isSecret: true);
 
-        result.Should().Be("********");
+        result.Should().Be("****");
     }
 
     /// <summary>
@@ -35,26 +35,26 @@ public class SecretMaskerTests
     }
 
     /// <summary>
-    /// Tests that values of 16+ characters keep only the last 4 characters.
+    /// Tests that values of 16+ characters keep only the first 4 characters.
     /// </summary>
     [Fact]
-    public void MaskSecret_ShouldKeepOnlyLastFourCharacters_WhenValueIsAtLeast16Characters()
+    public void MaskSecret_ShouldKeepOnlyFirstFourCharacters_WhenValueIsAtLeast16Characters()
     {
         var result = _masker.MaskSecret("abcdEFGHijklMNOPqrst", isSecret: true);
 
-        result.Should().Be("********qrst");
-        result.Should().NotContain("abcd");
+        result.Should().Be("abcd********");
+        result.Should().NotContain("qrst");
     }
 
     /// <summary>
-    /// Tests that a 16-character value is the boundary for showing a suffix.
+    /// Tests that a 16-character value is the boundary for showing a prefix.
     /// </summary>
     [Fact]
-    public void MaskSecret_ShouldShowSuffix_AtExactlySixteenCharacters()
+    public void MaskSecret_ShouldShowPrefix_AtExactlySixteenCharacters()
     {
         var result = _masker.MaskSecret("0123456789abcdef", isSecret: true);
 
-        result.Should().Be("********cdef");
+        result.Should().Be("0123********");
     }
 
     /// <summary>
@@ -65,7 +65,7 @@ public class SecretMaskerTests
     {
         var result = _masker.MaskSecret("0123456789abcde", isSecret: true);
 
-        result.Should().Be("********");
+        result.Should().Be("****");
     }
 
     /// <summary>
@@ -87,7 +87,7 @@ public class SecretMaskerTests
     {
         var result = _masker.MaskSecret("abcdEFGHijklMNOPqrst", isSecret: false, key: "GITHUB_TOKEN");
 
-        result.Should().Be("********qrst");
+        result.Should().Be("abcd********");
     }
 
     /// <summary>
@@ -159,7 +159,7 @@ public class SecretMaskerTests
     {
         var result = _masker.MaskExceptionMessage("Failed: API_KEY=abcdEFGHijklMNOPqrst");
 
-        result.Should().Be("Failed: API_KEY=********qrst");
+        result.Should().Be("Failed: API_KEY=abcd********");
     }
 
     /// <summary>
@@ -172,7 +172,7 @@ public class SecretMaskerTests
 
         var result = _masker.MaskExceptionMessage(message);
 
-        result.Should().Be("Import failed: DB_PASSWORD=********1234, API_TOKEN=********5678; retry");
+        result.Should().Be("Import failed: DB_PASSWORD=firsts********, API_TOKEN=seco********; retry");
         result.Should().NotContain("firstsecret");
         result.Should().NotContain("secondsecret");
     }
@@ -196,7 +196,7 @@ public class SecretMaskerTests
     {
         var result = _masker.MaskExceptionMessage("Rejected MY_VALUE=abcdEFGHijklMNOPqrst", "my_value");
 
-        result.Should().Be("Rejected MY_VALUE=********qrst");
+        result.Should().Be("Rejected MY_VALUE=abcd********");
     }
 
     /// <summary>

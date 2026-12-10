@@ -412,7 +412,7 @@ public sealed class SecretMasker
     /// <param name="value">The value to potentially mask.</param>
     /// <param name="isSecret">Whether the variable is marked as a secret.</param>
     /// <param name="key">Optional key name used for pattern-based detection. The value is never matched against key patterns.</param>
-    /// <returns>A fixed-length mask (at most the last 4 characters are kept, only for values of 16+ characters) when sensitive; the original value otherwise.</returns>
+    /// <returns>A fixed-length mask (at most the first 4 characters are kept, only for values of 16+ characters) when sensitive; the original value otherwise.</returns>
     public string MaskSecret(string value, bool isSecret, string? key = null)
     {
         if (string.IsNullOrEmpty(value))
@@ -463,7 +463,7 @@ public sealed class SecretMasker
     private static string Mask(string value)
     {
         if (value.Length >= MinLengthForVisibleSuffix)
-            return $"{FixedMask}{value.Substring(value.Length - VisibleSuffixLength)}";
+            return $"{value.Substring(0, VisibleSuffixLength)}{FixedMask}";
 
         return FixedMask;
     }
@@ -491,11 +491,11 @@ public sealed class SecretMasker
 
         if (value.Length > 4)
         {
-            return $"***{value.Substring(value.Length - 4)}";
+            return $"{value.Substring(0, 4)}****";
         }
         else
         {
-            return "***";
+            return "****";
         }
     }
 }

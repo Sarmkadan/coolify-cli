@@ -775,7 +775,7 @@ public class EnvironmentVariableServiceTests
     {
         var result = _service.FormatVariableDisplay("GITHUB_TOKEN", "abcdEFGHijklMNOPqrst", isSecret: false);
 
-        result.Should().Be("GITHUB_TOKEN=********qrst");
+        result.Should().Be("GITHUB_TOKEN=abcd********");
     }
 
     /// <summary>

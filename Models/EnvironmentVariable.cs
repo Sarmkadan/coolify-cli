@@ -140,7 +140,7 @@ public class EnvironmentVariable
         if (!maskSecrets || (!IsSecret && !HasSensitiveKeyPattern()))
             return Value;
 
-        return Value.Length > 4 ? $"***{Value.Substring(Value.Length - 4)}" : "***";
+        return Value.Length > 4 ? $"{Value.Substring(0, 4)}****" : "****";
     }
 
     /// <summary>
