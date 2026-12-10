@@ -1,6 +1,7 @@
 #nullable enable
 namespace CoolifyCli.Services;
 
+using System.Text.RegularExpressions;
 using CoolifyCli.Infrastructure;
 using CoolifyCli.Models;
 
@@ -379,7 +380,7 @@ public class EnvironmentVariableService
         if (string.IsNullOrEmpty(key))
             throw new ArgumentException("Key cannot be null or empty.", nameof(key));
 
-        var displayValue = revealSecrets ? value : _secretMasker.MaskSecret(value, isSecret);
+        var displayValue = revealSecrets ? value : _secretMasker.MaskSecret(value, isSecret, key);
         return $"{key}={displayValue}";
     }
 }
@@ -390,6 +391,14 @@ public class EnvironmentVariableService
 /// </summary>
 public sealed class SecretMasker
 {
+    private const string FixedMask = "********";
+    private const int MinLengthForVisibleSuffix = 16;
+    private const int VisibleSuffixLength = 4;
+
+    // Matches name=value pairs; the value runs up to a comma, semicolon or line break.
+    private static readonly Regex KeyValueOccurrence = new(
+        @"(?<![A-Za-z0-9_.\-])([A-Za-z_][A-Za-z0-9_.\-]*)=([^,;\r\n]+)", RegexOptions.Compiled);
+
     private static readonly string[] SecretKeyPatterns = [
         "SECRET", "TOKEN", "PASSWORD", "KEY", "CREDENTIAL", "API_KEY", "ACCESS_TOKEN",
         "REFRESH_TOKEN", "DATABASE_URL", "CONNECTION_STRING", "PRIVATE_KEY", "SECRET",
@@ -402,102 +411,72 @@ public sealed class SecretMasker
     /// </summary>
     /// <param name="value">The value to potentially mask.</param>
     /// <param name="isSecret">Whether the variable is marked as a secret.</param>
-    /// <param name="key">Optional key name for pattern-based detection.</param>
-    /// <returns>Masked value if sensitive, original value otherwise.</returns>
+    /// <param name="key">Optional key name used for pattern-based detection. The value is never matched against key patterns.</param>
+    /// <returns>A fixed-length mask (at most the last 4 characters are kept, only for values of 16+ characters) when sensitive; the original value otherwise.</returns>
     public string MaskSecret(string value, bool isSecret, string? key = null)
     {
         if (string.IsNullOrEmpty(value))
             return value ?? string.Empty;
 
-        // If not explicitly marked as secret, check if key pattern suggests it's a secret
-        bool shouldMask = isSecret || IsLikelySecretKey(key ?? value);
+        bool shouldMask = isSecret || (key is not null && IsLikelySecretKey(key));
 
-        if (!shouldMask)
-            return value;
-
-        // Mask with first 4 chars + asterisks + last 4 chars
-        // Format: abcd**** (at least 8 characters total)
-        if (value.Length > 8)
-        {
-            return $"{value.Substring(0, 4)}{new string('*', value.Length - 8)}{value.Substring(value.Length - 4, 4)}";
-        }
-        else if (value.Length > 4)
-        {
-            return $"{value.Substring(0, 4)}{new string('*', value.Length - 4)}";
-        }
-        else
-        {
-            return "****";
-        }
+        return shouldMask ? Mask(value) : value;
     }
 
     /// <summary>
     /// Checks if a key name indicates it's likely a secret.
     /// </summary>
     /// <param name="key">The environment variable key.</param>
-    /// <returns>True if the key likely contains a secret.</returns>
+    /// <returns>True if the key contains a secret word as a whole segment (split on '_', '-' or '.').</returns>
     public bool IsLikelySecretKey(string key)
     {
         if (string.IsNullOrWhiteSpace(key))
             return false;
 
-        var upperKey = key.ToUpperInvariant();
-        return SecretKeyPatterns.Any(pattern => upperKey.Contains(pattern));
+        var tokens = key.ToUpperInvariant().Split(['_', '-', '.'], StringSplitOptions.RemoveEmptyEntries);
+        return SecretKeyPatterns.Any(pattern => ContainsSegments(tokens, pattern.Split('_')));
     }
 
     /// <summary>
     /// Safely masks sensitive information in exception messages.
     /// </summary>
     /// <param name="message">The exception message to mask.</param>
-    /// <param name="key">Optional key name for pattern-based detection.</param>
-    /// <returns>Masked exception message.</returns>
+    /// <param name="key">Optional key name; occurrences of this key as <c>key=value</c> are masked too.</param>
+    /// <returns>The message with every secret-like <c>name=value</c> occurrence masked.</returns>
     public string MaskExceptionMessage(string message, string? key = null)
     {
-        if (string.IsNullOrEmpty(message) || message.Length <= 10)
+        if (string.IsNullOrEmpty(message))
             return message;
 
-        // Try to find potential secret patterns in the message
-        var patterns = new[] { "SECRET", "TOKEN", "PASSWORD", "KEY", "CREDENTIAL", "API_KEY" };
-        var upperMessage = message.ToUpperInvariant();
-
-        foreach (var pattern in patterns)
+        return KeyValueOccurrence.Replace(message, match =>
         {
-            if (upperMessage.Contains(pattern))
-            {
-                // Replace the actual secret value with masked version
-                // Look for patterns like "key=value" or just values after the pattern
-                var masked = message;
-                var index = upperMessage.IndexOf(pattern);
-                if (index >= 0)
-                {
-                    // Find the equals sign after the pattern
-                    var eqIndex = message.IndexOf('=', index);
-                    if (eqIndex >= 0 && eqIndex < message.Length - 1)
-                    {
-                        var valueStart = eqIndex + 1;
-                        var valueEnd = message.Length;
-                        var valueLength = valueEnd - valueStart;
+            var name = match.Groups[1].Value;
+            var isSecretName = IsLikelySecretKey(name)
+                || (key is not null && string.Equals(name, key, StringComparison.OrdinalIgnoreCase));
 
-                        if (valueLength > 0)
-                        {
-                            // Only mask up to the next value boundary (comma, semicolon, or
-                            // whitespace) so trailing unrelated text in the message survives
-                            // untouched instead of being swallowed into the mask.
-                            var boundaryIndex = message.IndexOfAny([',', ';', '\n', '\r'], valueStart);
-                            var actualValueEnd = boundaryIndex >= 0 ? boundaryIndex : valueEnd;
-                            var actualValueLength = actualValueEnd - valueStart;
+            return isSecretName
+                ? $"{name}={Mask(match.Groups[2].Value)}"
+                : match.Value;
+        });
+    }
 
-                            var maskedValue = MaskSecret(message.Substring(valueStart, actualValueLength), true, key);
-                            masked = message.Substring(0, valueStart) + maskedValue + message.Substring(actualValueEnd);
-                            return masked;
-                        }
-                    }
-                }
-                return masked;
-            }
+    private static string Mask(string value)
+    {
+        if (value.Length >= MinLengthForVisibleSuffix)
+            return $"{FixedMask}{value.Substring(value.Length - VisibleSuffixLength)}";
+
+        return FixedMask;
+    }
+
+    private static bool ContainsSegments(string[] tokens, string[] segments)
+    {
+        for (var i = 0; i + segments.Length <= tokens.Length; i++)
+        {
+            if (tokens.Skip(i).Take(segments.Length).SequenceEqual(segments))
+                return true;
         }
 
-        return message;
+        return false;
     }
 
     /// <summary>

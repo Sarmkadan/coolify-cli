@@ -181,7 +181,7 @@ public sealed class AdvancedAppCommands : CommandBase
 
     /// <summary>
     /// Creates command to list environment variables for an application. Secret values are
-    /// masked by default (e.g. "abcd****"); pass <c>--reveal</c> to print them in plain text.
+    /// masked by default (e.g. "********wxyz" for values of 16+ characters, otherwise "********"); pass <c>--reveal</c> to print them in plain text.
     /// </summary>
     /// <returns>The configured "list-env" command.</returns>
     public Command CreateListEnvCommand()

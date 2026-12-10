@@ -766,4 +766,26 @@ public class EnvironmentVariableServiceTests
         result.Success.Should().BeFalse();
         result.StatusCode.Should().Be(400);
     }
+
+    /// <summary>
+    /// Tests that FormatVariableDisplay masks a value whose key matches a secret pattern.
+    /// </summary>
+    [Fact]
+    public void FormatVariableDisplay_ShouldMaskValue_WhenKeyMatchesSecretPattern()
+    {
+        var result = _service.FormatVariableDisplay("GITHUB_TOKEN", "abcdEFGHijklMNOPqrst", isSecret: false);
+
+        result.Should().Be("GITHUB_TOKEN=********qrst");
+    }
+
+    /// <summary>
+    /// Tests that FormatVariableDisplay does not mask a non-secret value that merely looks like a key name.
+    /// </summary>
+    [Fact]
+    public void FormatVariableDisplay_ShouldNotMaskValue_WhenOnlyValueLooksLikeSecretKey()
+    {
+        var result = _service.FormatVariableDisplay("MONKEY_NAME", "monkey-patch", isSecret: false);
+
+        result.Should().Be("MONKEY_NAME=monkey-patch");
+    }
 }
