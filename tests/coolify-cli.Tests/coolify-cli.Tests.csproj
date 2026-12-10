@@ -107,4 +107,10 @@
 <Compile Include="AlertEvaluatorTests.cs" />
 </ItemGroup>
 
+<!-- monitoring deploy watch polling loop -->
+<ItemGroup>
+<Compile Include="../../Commands/DeploymentWatcher.cs" />
+<Compile Include="DeploymentWatcherTests.cs" />
+</ItemGroup>
+
 </Project>
