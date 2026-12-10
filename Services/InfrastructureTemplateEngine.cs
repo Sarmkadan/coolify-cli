@@ -153,6 +153,16 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
 
             return ApiResponse<TemplateDiffResult>.SuccessResponse(diff);
         }
+        catch (OperationCanceledException)
+        {
+            _logger.Warn("Template diff was cancelled");
+            return ApiResponse<TemplateDiffResult>.ErrorResponse("Diff cancelled by request.", 499);
+        }
+        catch (ApiException ex)
+        {
+            _logger.Error($"Failed to fetch live state for template diff: {ex.Message}");
+            return ApiResponse<TemplateDiffResult>.ErrorResponse(ex.Message, ex.StatusCode);
+        }
         catch (Exception ex)
         {
             _logger.Error(ex, "Failed to compute template diff");
@@ -191,7 +201,7 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
 
             var diffResult = await ComputeDiffAsync(template, cancellationToken);
             if (!diffResult.Success)
-                return ApiResponse<TemplateApplyResult>.ErrorResponse(diffResult.Message!, 500);
+                return ApiResponse<TemplateApplyResult>.ErrorResponse(diffResult.Message!, diffResult.StatusCode);
 
             var diff = diffResult.Data!;
 
@@ -328,17 +338,49 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
                          Dictionary<string, DatabaseConfiguration> dbs)>
         FetchLiveStateAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         var appsTask = _appService.GetAllApplicationsAsync();
         var dbsTask  = _dbService.GetAllDatabasesAsync();
         await Task.WhenAll(appsTask, dbsTask);
 
-        var apps = (appsTask.Result.Data ?? [])
-            .ToDictionary(a => a.Name, StringComparer.OrdinalIgnoreCase);
+        ct.ThrowIfCancellationRequested();
 
-        var dbs = (dbsTask.Result.Data ?? [])
-            .ToDictionary(d => d.Name, StringComparer.OrdinalIgnoreCase);
+        // A failed list call must abort the diff: treating it as an empty environment would
+        // make every templated resource look new and re-create it on apply.
+        if (!appsTask.Result.Success)
+            throw new ApiException(
+                $"Failed to list live applications: {appsTask.Result.Message}",
+                appsTask.Result.StatusCode);
+
+        if (!dbsTask.Result.Success)
+            throw new ApiException(
+                $"Failed to list live databases: {dbsTask.Result.Message}",
+                dbsTask.Result.StatusCode);
+
+        var apps = IndexByName(appsTask.Result.Data ?? [], a => a.Name, "application");
+        var dbs  = IndexByName(dbsTask.Result.Data ?? [], d => d.Name, "database");
 
         return (apps, dbs);
+    }
+
+    private static Dictionary<string, T> IndexByName<T>(
+        IEnumerable<T> items,
+        Func<T, string> nameOf,
+        string resourceKind)
+    {
+        var index = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var name = nameOf(item);
+            if (!index.TryAdd(name, item))
+                throw new InvalidOperationException(
+                    $"The live environment contains more than one {resourceKind} named '{name}' " +
+                    "(names are compared case-insensitively). Resolve the duplicate in Coolify before applying the template.");
+        }
+
+        return index;
     }
 
     private static bool ShouldAbort(List<TemplateApplyOperation> ops, IacTemplateOptions opts) =>

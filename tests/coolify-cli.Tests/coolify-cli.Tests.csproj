@@ -59,6 +59,9 @@
 <Compile Include="../../Services/ApplicationService.cs" />
 <Compile Include="../../Services/ILogger.cs" />
 <Compile Include="../../Services/CoolifyApiClient.cs" />
+<Compile Include="../../Services/DatabaseService.cs" />
+<Compile Include="../../Services/IInfrastructureTemplateEngine.cs" />
+<Compile Include="../../Services/InfrastructureTemplateEngine.cs" />
 <Compile Include="../../Services/EnvironmentVariableService.cs" />
 <Compile Include="../../Services/EnvironmentVariableBatchValidator.cs" />
 <Compile Include="../../Services/EnvFileParser.cs" />
@@ -84,6 +87,7 @@
 <Compile Include="EnvironmentVariableBatchValidatorTests.cs" />
 <Compile Include="EnvFileParserTests.cs" />
 <Compile Include="CoolifyApiClientProcessResponseTests.cs" />
+<Compile Include="InfrastructureTemplateEngineTests.cs" />
 </ItemGroup>
 
 <!-- Include remaining Models files -->
