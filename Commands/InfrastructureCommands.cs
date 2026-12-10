@@ -82,31 +82,23 @@ public static class InfrastructureCommands
             var yes = parseResult.GetValue(yesOpt);
             var ci = parseResult.GetValue(ciOpt);
             var fmt = parseResult.GetValue(fmtOpt);
+            var fmtSpecified = parseResult.GetResult(fmtOpt) is { Implicit: false };
             try
             {
-                var options = ci
-                    ? IacTemplateOptions.CiMode
-                    : new IacTemplateOptions
-                    {
-                        DryRun = dry,
-                        AutoApprove = yes,
-                        OutputFormat = fmt!,
-                        ShowDiff = true
-                    };
+                var options = IacApplyOptionsBuilder.BuildApplyOptions(dry, yes, ci, fmt, fmtSpecified);
 
-                var loadResult = await engine.LoadWithVariablesAsync(file!, resolver);
+                var loadResult = await engine.LoadWithVariablesAsync(file!, resolver, ct);
                 if (!loadResult.Success)
                 {
                     logger.Error(loadResult.Message!);
-                    System.Environment.Exit(Constants.ExitCodes.ValidationError);
-                    return;
+                    return Constants.ExitCodes.ValidationError;
                 }
 
                 var template = loadResult.Data!;
 
                 if (options.ShowDiff)
                 {
-                    var diffResult = await engine.ComputeDiffAsync(template);
+                    var diffResult = await engine.ComputeDiffAsync(template, ct);
                     if (diffResult.Success && diffResult.Data is { } d)
                         TemplateDiffFormatter.FormatDiff(d, options);
                 }
@@ -118,11 +110,11 @@ public static class InfrastructureCommands
                     if (!string.Equals(answer?.Trim(), "y", StringComparison.OrdinalIgnoreCase))
                     {
                         logger.Info("Apply cancelled.");
-                        return;
+                        return Constants.ExitCodes.Success;
                     }
                 }
 
-                var applyResponse = await engine.ApplyTemplateAsync(template, options);
+                var applyResponse = await engine.ApplyTemplateAsync(template, options, ct);
 
                 if (applyResponse.Data is { } applied)
                     TemplateDiffFormatter.FormatApplyResult(applied, options);
@@ -130,13 +122,15 @@ public static class InfrastructureCommands
                 if (!applyResponse.Success || applyResponse.Data?.Success == false)
                 {
                     logger.Error(applyResponse.Message ?? "Apply completed with failures.");
-                    System.Environment.Exit(Constants.ExitCodes.GeneralError);
+                    return Constants.ExitCodes.GeneralError;
                 }
+
+                return Constants.ExitCodes.Success;
             }
             catch (Exception ex)
             {
                 logger.Error(ex, "Unexpected error during iac apply");
-                System.Environment.Exit(Constants.ExitCodes.UnhandledError);
+                return Constants.ExitCodes.UnhandledError;
             }
         });
 

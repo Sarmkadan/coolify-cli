@@ -89,6 +89,12 @@
 <!-- Include remaining Models files -->
 <ItemGroup>
 <Compile Include="../../Models/IacTemplate.cs" />
+<Compile Include="../../Commands/IacApplyOptionsBuilder.cs" />
+</ItemGroup>
+
+<!-- iac apply flag-to-options mapping -->
+<ItemGroup>
+<Compile Include="IacApplyOptionsBuilderTests.cs" />
 </ItemGroup>
 
 </Project>
