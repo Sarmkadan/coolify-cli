@@ -234,69 +234,62 @@ public class MonitoringCommands : CommandBase
         alertsCmd.SetAction(async (parseResult, ct) =>
         {
             var severity = parseResult.GetValue(severityOption);
+
+            if (!AlertEvaluator.IsValidSeverity(severity))
+            {
+                WriteError($"Invalid severity '{severity}'. Expected one of: {string.Join(", ", AlertEvaluator.ValidSeverities)}");
+                Environment.ExitCode = Constants.ExitCodes.ValidationError;
+                return;
+            }
+
             try
             {
                 Logger.Info($"Fetching alerts with severity={severity}");
 
-                var result = await _healthService.GetSystemHealthAsync();
+                var result = await _healthService.GetSystemHealthSnapshotAsync();
 
-                if (result.Success && result.Data is ServiceHealth health)
+                if (!result.Success || result.Data is null)
                 {
-                    var alerts = new List<(string Type, string Message, string Severity)>();
+                    var reason = result.Message ?? result.GetFirstError();
+                    WriteError($"Failed to retrieve system health: {(string.IsNullOrWhiteSpace(reason) ? "empty response" : reason)}");
+                    Environment.ExitCode = Constants.ExitCodes.ApiError;
+                    return;
+                }
 
-                    // CPU alerts
-                    if (health.CpuUsagePercent > 90)
-                        alerts.Add(("CPU", $"CPU usage critical: {health.CpuUsagePercent:F1}%", "critical"));
-                    else if (health.CpuUsagePercent > 75)
-                        alerts.Add(("CPU", $"CPU usage high: {health.CpuUsagePercent:F1}%", "warning"));
+                var alerts = AlertEvaluator.Evaluate(result.Data);
 
-                    // Memory alerts
-                    if (health.MemoryUsageMb > 900)
-                        alerts.Add(("Memory", $"Memory usage critical: {health.MemoryUsageMb:F1}MB", "critical"));
-                    else if (health.MemoryUsageMb > 768)
-                        alerts.Add(("Memory", $"Memory usage high: {health.MemoryUsageMb:F1}MB", "warning"));
+                if (alerts.Count == 0)
+                {
+                    WriteSuccess("No active alerts");
+                    return;
+                }
 
-                    // Error rate alerts
-                    if (health.ErrorRatePercent > 10)
-                        alerts.Add(("ErrorRate", $"Error rate critical: {health.ErrorRatePercent:F1}%", "critical"));
-                    else if (health.ErrorRatePercent > 5)
-                        alerts.Add(("ErrorRate", $"Error rate high: {health.ErrorRatePercent:F1}%", "warning"));
+                var filteredAlerts = AlertEvaluator.FilterBySeverity(alerts, severity!);
 
-                    if (alerts.Count == 0)
+                if (filteredAlerts.Count == 0)
+                {
+                    Console.WriteLine($"No {severity} alerts found");
+                    return;
+                }
+
+                Console.WriteLine($"\n{filteredAlerts.Count} Active Alerts:\n");
+                foreach (var alert in filteredAlerts)
+                {
+                    if (!Console.IsOutputRedirected)
                     {
-                        WriteSuccess("No active alerts");
-                        return;
-                    }
-
-                    var filteredAlerts = severity == "all"
-                        ? alerts
-                        : alerts.Where(a => a.Severity.Equals(severity, StringComparison.OrdinalIgnoreCase)).ToList();
-
-                    if (filteredAlerts.Count == 0)
-                    {
-                        Console.WriteLine($"No {severity} alerts found");
-                        return;
-                    }
-
-                    Console.WriteLine($"\n{filteredAlerts.Count} Active Alerts:\n");
-                    foreach (var alert in filteredAlerts)
-                    {
-                        if (!Console.IsOutputRedirected)
+                        var color = alert.Severity switch
                         {
-                            var color = alert.Severity switch
-                            {
-                                "critical" => ConsoleColor.Red,
-                                "warning" => ConsoleColor.Yellow,
-                                _ => ConsoleColor.Cyan
-                            };
-                            Console.ForegroundColor = color;
-                            Console.WriteLine($"[{alert.Severity.ToUpperInvariant()}] {alert.Type}: {alert.Message}");
-                            Console.ResetColor();
-                        }
-                        else
-                        {
-                            Console.WriteLine($"[{alert.Severity.ToUpperInvariant()}] {alert.Type}: {alert.Message}");
-                        }
+                            "critical" => ConsoleColor.Red,
+                            "warning" => ConsoleColor.Yellow,
+                            _ => ConsoleColor.Cyan
+                        };
+                        Console.ForegroundColor = color;
+                        Console.WriteLine($"[{alert.Severity.ToUpperInvariant()}] {alert.Type}: {alert.Message}");
+                        Console.ResetColor();
+                    }
+                    else
+                    {
+                        Console.WriteLine($"[{alert.Severity.ToUpperInvariant()}] {alert.Type}: {alert.Message}");
                     }
                 }
             }

@@ -101,4 +101,10 @@
 <Compile Include="IacApplyOptionsBuilderTests.cs" />
 </ItemGroup>
 
+<!-- monitoring alerts threshold evaluation -->
+<ItemGroup>
+<Compile Include="../../Commands/AlertEvaluator.cs" />
+<Compile Include="AlertEvaluatorTests.cs" />
+</ItemGroup>
+
 </Project>

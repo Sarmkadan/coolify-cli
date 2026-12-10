@@ -192,6 +192,21 @@ public class HealthCheckService
     }
 
     /// <summary>
+    /// Gets the system-wide health snapshot deserialized into <see cref="ServiceHealth"/>, so CPU, memory and error-rate
+    /// metrics are available as typed values. Use this instead of <see cref="GetSystemHealthAsync"/> when those fields are needed.
+    /// </summary>
+    /// <returns>
+    /// The typed snapshot. <c>Success</c> is <c>false</c> and <c>Data</c> is <c>null</c> when the API call fails.
+    /// </returns>
+    public async Task<ApiResponse<ServiceHealth>> GetSystemHealthSnapshotAsync()
+    {
+        _logger.Info("Fetching typed system health snapshot");
+        var response = await _apiClient.GetAsync<ServiceHealth>("/api/v1/health/system");
+
+        return response;
+    }
+
+    /// <summary>
     /// Gets a comprehensive health summary for all applications.
     /// Returns aggregate statistics including total services, healthy, unhealthy, unknown, and list of unhealthy services.
     /// </summary>
