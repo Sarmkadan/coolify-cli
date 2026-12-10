@@ -88,6 +88,7 @@
 <Compile Include="EnvFileParserTests.cs" />
 <Compile Include="CoolifyApiClientProcessResponseTests.cs" />
 <Compile Include="InfrastructureTemplateEngineTests.cs" />
+<Compile Include="DateTimeExtensionsTests.cs" />
 </ItemGroup>
 
 <!-- Include remaining Models files -->

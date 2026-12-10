@@ -353,4 +353,140 @@ public class DateTimeExtensionsTests
         rounded.Second.Should().Be(0);
         rounded.Minute.Should().Be(30);
     }
+
+    // ---- AddBusinessDays ----------------------------------------------------
+
+    /// <summary>
+    /// Tests that AddBusinessDays() with 0 days returns the original date unchanged,
+    /// even when the start date falls on a weekend.
+    /// </summary>
+    [Fact]
+    public void AddBusinessDays_ZeroDays_ReturnsSameDate()
+    {
+        // Arrange - Saturday June 15, 2024
+        var saturday = new DateTime(2024, 6, 15);
+
+        // Act
+        var actual = saturday.AddBusinessDays(0);
+
+        // Assert
+        actual.Should().Be(saturday);
+    }
+
+    /// <summary>
+    /// Tests that AddBusinessDays() with a negative value walks backward correctly,
+    /// skipping weekends. Starting on Saturday June 15, 2024, stepping back 3 business
+    /// days should land on Wednesday June 12, 2024 (Fri 14, Thu 13, Wed 12).
+    /// </summary>
+    [Fact]
+    public void AddBusinessDays_StartOnSaturday_NegativeThreeDays_WalksBackward()
+    {
+        // Arrange - Saturday June 15, 2024
+        var saturday = new DateTime(2024, 6, 15);
+        var expected = new DateTime(2024, 6, 12); // Wednesday
+
+        // Act
+        var actual = saturday.AddBusinessDays(-3);
+
+        // Assert
+        actual.Should().Be(expected);
+    }
+
+    /// <summary>
+    /// Tests that AddBusinessDays() with a positive value walks forward correctly,
+    /// skipping weekends. Starting on Saturday June 15, 2024, stepping forward 3 business
+    /// days should land on Wednesday June 19, 2024 (Mon 17, Tue 18, Wed 19).
+    /// </summary>
+    [Fact]
+    public void AddBusinessDays_StartOnSaturday_PositiveThreeDays_WalksForward()
+    {
+        // Arrange - Saturday June 15, 2024
+        var saturday = new DateTime(2024, 6, 15);
+        var expected = new DateTime(2024, 6, 19); // Wednesday
+
+        // Act
+        var actual = saturday.AddBusinessDays(3);
+
+        // Assert
+        actual.Should().Be(expected);
+    }
+
+    /// <summary>
+    /// Tests that AddBusinessDays() respects holidays from an IHolidayProvider.
+    /// Starting on Wednesday June 12, 2024 with Thursday June 13 as a holiday,
+    /// adding 1 business day should skip the holiday and land on Friday June 14.
+    /// </summary>
+    [Fact]
+    public void AddBusinessDays_WithHolidayProvider_SkipsHolidays()
+    {
+        // Arrange - Wednesday June 12, 2024; Thursday June 13 is a holiday
+        var start = new DateTime(2024, 6, 12);
+        var holidayProvider = new FixedHolidayProvider(new[] { new DateTime(2024, 6, 13) });
+        var expected = new DateTime(2024, 6, 14); // Friday
+
+        // Act
+        var actual = start.AddBusinessDays(1, holidayProvider);
+
+        // Assert
+        actual.Should().Be(expected);
+    }
+
+    // ---- BusinessDaysBetween with HolidayProvider ---------------------------
+
+    /// <summary>
+    /// Tests that BusinessDaysBetween() excludes holidays from an IHolidayProvider.
+    /// Monday June 17 through Friday June 21, 2024 with Wednesday June 19 as a holiday
+    /// should yield 4 business days (Mon, Tue, Thu, Fri).
+    /// </summary>
+    [Fact]
+    public void BusinessDaysBetween_WithHolidayProvider_ExcludesHolidays()
+    {
+        // Arrange - Monday June 17 through Friday June 21, 2024
+        var startDate = new DateTime(2024, 6, 17);
+        var endDate = new DateTime(2024, 6, 21);
+        var holidayProvider = new FixedHolidayProvider(new[] { new DateTime(2024, 6, 19) });
+        var expected = 4;
+
+        // Act
+        var actual = startDate.BusinessDaysBetween(endDate, holidayProvider);
+
+        // Assert
+        actual.Should().Be(expected);
+    }
+
+    // ---- IsBusinessDay ------------------------------------------------------
+
+    /// <summary>
+    /// Tests that IsBusinessDay() returns false for weekend days.
+    /// </summary>
+    [Fact]
+    public void IsBusinessDay_ReturnsFalse_ForWeekend()
+    {
+        // Arrange - Saturday June 15, 2024
+        var saturday = new DateTime(2024, 6, 15);
+
+        // Act
+        var actual = saturday.IsBusinessDay();
+
+        // Assert
+        actual.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that IsBusinessDay() returns false for dates marked as holidays
+    /// by an IHolidayProvider.
+    /// </summary>
+    [Fact]
+    public void IsBusinessDay_ReturnsFalse_ForHoliday()
+    {
+        // Arrange - Wednesday June 12, 2024 marked as holiday
+        var wednesday = new DateTime(2024, 6, 12);
+        var holidayProvider = new FixedHolidayProvider(new[] { wednesday });
+
+        // Act
+        var actual = wednesday.IsBusinessDay(holidayProvider);
+
+        // Assert
+        actual.Should().BeFalse();
+    }
 }
