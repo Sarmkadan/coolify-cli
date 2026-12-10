@@ -12,10 +12,23 @@ using CoolifyCli.Models;
 namespace CoolifyCli.Tests;
 
 /// <summary>
+/// Collection that disables parallel execution for tests which set process environment variables.
+/// </summary>
+[CollectionDefinition("InfrastructureTemplateEnvironment", DisableParallelization = true)]
+public sealed class InfrastructureTemplateEnvironmentCollection
+{
+}
+
+/// <summary>
 /// Tests for the live-state handling in <see cref="InfrastructureTemplateEngine"/>.
 /// </summary>
+[Collection("InfrastructureTemplateEnvironment")]
 public class InfrastructureTemplateEngineTests
 {
+    private const string AppsPath = "/api/v1/applications";
+    private const string DbsPath = "/api/v1/databases";
+    private const string TestDbPassword = "TemplateTest-Pass-1";
+
     private readonly Mock<ILogger> _loggerMock = new();
     private readonly RecordingHandler _handler = new();
     private readonly InfrastructureTemplateEngine _engine;
@@ -107,6 +120,564 @@ public class InfrastructureTemplateEngineTests
         result.Success.Should().BeFalse();
         result.Message.Should().Contain("more than one application named 'web'");
         _handler.Requests.Where(r => r.Method == HttpMethod.Post).Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that a missing template file is reported as 404.
+    /// </summary>
+    [Fact]
+    public async Task LoadTemplateAsync_ShouldReturn404_WhenFileIsMissing()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.yaml");
+
+        var result = await _engine.LoadTemplateAsync(path);
+
+        result.Success.Should().BeFalse();
+        result.StatusCode.Should().Be(404);
+        result.Message.Should().Contain("Template file not found");
+    }
+
+    /// <summary>
+    /// Tests that a whitespace-only template file is rejected with 400.
+    /// </summary>
+    [Fact]
+    public async Task LoadTemplateAsync_ShouldReturn400_WhenFileIsEmpty()
+    {
+        await WithTempFileAsync("   \n\t\n", async path =>
+        {
+            var result = await _engine.LoadTemplateAsync(path);
+
+            result.Success.Should().BeFalse();
+            result.StatusCode.Should().Be(400);
+            result.Message.Should().Be("Template file is empty.");
+        });
+    }
+
+    /// <summary>
+    /// Tests that malformed YAML is rejected with 400 and the error carries the line/column position.
+    /// </summary>
+    [Fact]
+    public async Task LoadTemplateAsync_ShouldReturn400WithPosition_WhenYamlIsMalformed()
+    {
+        // The flow mapping on line 1 is never closed, so the parser fails on line 2.
+        const string malformed = "metadata: {name: demo\napplications: [\n";
+
+        await WithTempFileAsync(malformed, async path =>
+        {
+            var result = await _engine.LoadTemplateAsync(path);
+
+            result.Success.Should().BeFalse();
+            result.StatusCode.Should().Be(400);
+            result.Message.Should().StartWith("YAML parse error at ");
+            result.Message.Should().Contain("Line:");
+        });
+    }
+
+    /// <summary>
+    /// Tests that a valid camelCase template file is parsed into the template model.
+    /// </summary>
+    [Fact]
+    public async Task LoadTemplateAsync_ShouldParseCamelCaseTemplate_WhenFileIsValid()
+    {
+        const string yaml = """
+            apiVersion: v2
+            kind: CoolifyInfrastructure
+            metadata:
+              name: demo-stack
+              environment: staging
+            applications:
+              - name: web
+                repository: https://example.com/web.git
+                branch: develop
+                environmentId: env-1
+                ports: [3000, 8080]
+                healthCheck:
+                  url: https://example.com/health
+                  intervalSeconds: 60
+            databases:
+              - name: main-db
+                type: PostgreSQL
+                version: "16"
+                maxConnections: 50
+            """;
+
+        await WithTempFileAsync(yaml, async path =>
+        {
+            var result = await _engine.LoadTemplateAsync(path);
+
+            result.Success.Should().BeTrue();
+            var template = result.Data!;
+            template.Metadata.Name.Should().Be("demo-stack");
+            template.Metadata.Environment.Should().Be("staging");
+
+            var app = template.Applications.Should().ContainSingle().Subject;
+            app.Name.Should().Be("web");
+            app.Branch.Should().Be("develop");
+            app.EnvironmentId.Should().Be("env-1");
+            app.Ports.Should().Equal(3000, 8080);
+            app.HealthCheck!.Url.Should().Be("https://example.com/health");
+            app.HealthCheck.IntervalSeconds.Should().Be(60);
+
+            var db = template.Databases.Should().ContainSingle().Subject;
+            db.Name.Should().Be("main-db");
+            db.Type.Should().Be(DatabaseType.PostgreSQL);
+            db.Version.Should().Be("16");
+            db.MaxConnections.Should().Be(50);
+        });
+    }
+
+    /// <summary>
+    /// Tests that a resource present in the template but not live is classified as Added.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldClassifyAddedModifiedUnchangedAndRemoved()
+    {
+        SeedLiveState(
+            apps:
+            [
+                LiveApp(1, "api", "https://example.com/api.git", "main"),
+                LiveApp(2, "worker", "https://example.com/worker.git", "main"),
+                LiveApp(3, "shop", "https://example.com/shop.git", "main"),
+                LiveApp(4, "legacy-cron", "https://example.com/cron.git", "main")
+            ]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "diff-stack" },
+            Applications =
+            [
+                TemplateApp("web", "https://example.com/web.git"),                  // not live -> Added
+                TemplateApp("API", "https://example.com/api.git", "release"),       // branch differs -> Modified
+                TemplateApp("Worker", "https://example.com/worker-v2.git"),         // repository differs -> Modified
+                TemplateApp("Shop", "https://example.com/shop.git", "main")         // identical, name case differs -> Unchanged
+            ]
+        };
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        result.Success.Should().BeTrue();
+        var diff = result.Data!;
+
+        diff.Added.Select(e => e.Name).Should().Equal("web");
+        diff.Added.Single().ResourceType.Should().Be("Application");
+
+        diff.Modified.Select(e => e.Name).Should().Equal("API", "Worker");
+        diff.Modified[0].ChangeDescription.Should().Contain("branch: 'main' → 'release'");
+        diff.Modified[1].ChangeDescription.Should().Contain("repository: 'https://example.com/worker.git'");
+
+        diff.Unchanged.Select(e => e.Name).Should().Equal("Shop");
+
+        // Live-only resources are reported as orphans; api/worker/shop must not appear here.
+        diff.Removed.Select(e => e.Name).Should().Equal("legacy-cron");
+
+        diff.HasChanges.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// Tests that a template name differing only by case matches the live resource and is not reported as added or removed.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldMatchNamesCaseInsensitively_WhenNothingElseDiffers()
+    {
+        SeedLiveState(apps: [LiveApp(1, "web", "https://example.com/web.git", "main")]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "case-stack" },
+            Applications = [TemplateApp("WEB", "https://example.com/web.git")]
+        };
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Data!.Added.Should().BeEmpty();
+        result.Data.Modified.Should().BeEmpty();
+        result.Data.Removed.Should().BeEmpty();
+        result.Data.Unchanged.Select(e => e.Name).Should().Equal("WEB");
+        result.Data.HasChanges.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that a dry run reports one operation per pending change and sends no POST or PUT requests.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldReportOneOperationPerChange_WhenDryRun()
+    {
+        SeedLiveState(
+            apps: [LiveApp(1, "api", "https://example.com/api.git", "develop")],
+            dbs: [LiveDb(1, "legacy-db")]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "dry-stack" },
+            Applications =
+            [
+                TemplateApp("web", "https://example.com/web.git"),
+                TemplateApp("api", "https://example.com/api.git", "main")
+            ],
+            Databases = [TemplateDb("pg-main")]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template, new IacTemplateOptions { DryRun = true });
+
+        result.Success.Should().BeTrue();
+        var operations = result.Data!.Operations;
+        operations.Select(o => (o.ResourceType, o.ResourceName, o.Action)).Should().Equal(
+            ("Application", "web", "Create"),
+            ("Database", "pg-main", "Create"),
+            ("Application", "api", "Update"));
+        operations.Should().OnlyContain(o => o.Succeeded && o.Message == "Dry run — no changes applied");
+
+        NonGetRequests().Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that an invalid template is rejected with 422 before any live state is read or changed.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldReturn422AndSendNothing_WhenTemplateIsInvalid()
+    {
+        SeedLiveState();
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "invalid-stack" },
+            Applications = [new IacTemplateApplication { Name = "web", Repository = string.Empty }]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template, new IacTemplateOptions { SkipValidation = false });
+
+        result.Success.Should().BeFalse();
+        result.StatusCode.Should().Be(422);
+        result.Message.Should().Contain("Template validation failed");
+        _handler.Requests.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that a template matching the live environment returns the in-sync success with no operations.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldReturnInSync_WhenNothingDiffers()
+    {
+        SeedLiveState(
+            apps: [LiveApp(1, "web", "https://example.com/web.git", "main")],
+            dbs: [LiveDb(1, "pg-main")]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "synced-stack" },
+            Applications = [TemplateApp("web", "https://example.com/web.git")],
+            Databases = [TemplateDb("pg-main")]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Message.Should().Contain("already in sync");
+        result.Data!.Operations.Should().BeEmpty();
+        // Current behaviour: TemplateApplyResult.Success requires at least one operation, so an
+        // in-sync result reports false on the payload even though the response itself succeeded.
+        result.Data.Success.Should().BeFalse();
+        NonGetRequests().Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that a database create without its root-password variable fails and names the exact variable.
+    /// </summary>
+    [Theory]
+    [InlineData("alpha-db", "COOLIFY_DB_ALPHA_DB_ROOT_PASSWORD")]
+    [InlineData("reports.v2", "COOLIFY_DB_REPORTS_V2_ROOT_PASSWORD")]
+    [InlineData("my db", "COOLIFY_DB_MY_DB_ROOT_PASSWORD")]
+    public async Task ApplyTemplateAsync_ShouldFailAndNameVariable_WhenDatabaseRootPasswordIsMissing(
+        string dbName, string expectedVariable)
+    {
+        SeedLiveState();
+        _handler.Respond(HttpMethod.Post, DbsPath, HttpStatusCode.OK, "{\"id\":7}");
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "secret-stack" },
+            Databases = [TemplateDb(dbName)]
+        };
+
+        var result = await WithEnvironmentAsync(
+            new Dictionary<string, string?> { [expectedVariable] = null },
+            () => _engine.ApplyTemplateAsync(template));
+
+        var operation = result.Data!.Operations.Should().ContainSingle().Subject;
+        operation.Succeeded.Should().BeFalse();
+        operation.Message.Should().Contain(expectedVariable);
+        _handler.Requests.Where(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == DbsPath)
+            .Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that the same naming rule resolves the root password from the environment and creates the database.
+    /// </summary>
+    [Theory]
+    [InlineData("alpha-db", "COOLIFY_DB_ALPHA_DB_ROOT_PASSWORD")]
+    [InlineData("reports.v2", "COOLIFY_DB_REPORTS_V2_ROOT_PASSWORD")]
+    [InlineData("my db", "COOLIFY_DB_MY_DB_ROOT_PASSWORD")]
+    public async Task ApplyTemplateAsync_ShouldCreateDatabase_WhenRootPasswordVariableIsSet(
+        string dbName, string variable)
+    {
+        SeedLiveState();
+        _handler.Respond(HttpMethod.Post, DbsPath, HttpStatusCode.OK, "{\"id\":7}");
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "secret-stack" },
+            Databases = [TemplateDb(dbName)]
+        };
+
+        var result = await WithEnvironmentAsync(
+            new Dictionary<string, string?> { [variable] = TestDbPassword },
+            () => _engine.ApplyTemplateAsync(template));
+
+        result.Data!.Operations.Should().ContainSingle()
+            .Which.Succeeded.Should().BeTrue();
+        _handler.Requests.Count(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == DbsPath)
+            .Should().Be(1);
+    }
+
+    /// <summary>
+    /// Tests that with FailFast enabled, resources after a failed database create are not attempted.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldSkipLaterResources_WhenFailFastAndDatabaseFails()
+    {
+        SeedLiveState();
+        _handler.Respond(HttpMethod.Post, AppsPath, HttpStatusCode.OK, "{\"id\":42,\"name\":\"web\"}");
+
+        var result = await WithEnvironmentAsync(NoRootPasswords(), () =>
+            _engine.ApplyTemplateAsync(FailFastTemplate(), new IacTemplateOptions { FailFast = true }));
+
+        // web is created first (applications precede databases), alpha-db fails, beta-db is never reached.
+        result.Data!.Operations.Select(o => (o.ResourceName, o.Succeeded)).Should().Equal(
+            ("web", true),
+            ("alpha-db", false));
+        result.Data.Operations.Should().NotContain(o => o.ResourceName == "beta-db");
+        PostCount(DbsPath).Should().Be(0);
+    }
+
+    /// <summary>
+    /// Tests that with FailFast disabled, resources after a failed database create are still attempted.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldContinueAfterFailure_WhenFailFastDisabled()
+    {
+        SeedLiveState();
+        _handler.Respond(HttpMethod.Post, AppsPath, HttpStatusCode.OK, "{\"id\":42,\"name\":\"web\"}");
+
+        var result = await WithEnvironmentAsync(NoRootPasswords(), () =>
+            _engine.ApplyTemplateAsync(FailFastTemplate(), new IacTemplateOptions { FailFast = false }));
+
+        var ops = result.Data!.Operations;
+        ops.Select(o => (o.ResourceName, o.Succeeded)).Should().Equal(
+            ("web", true),
+            ("alpha-db", false),
+            ("beta-db", false));
+
+        // beta-db was attempted: its failure names its own variable, not a skipped placeholder.
+        ops[2].Message.Should().Contain("COOLIFY_DB_BETA_DB_ROOT_PASSWORD");
+        PostCount(AppsPath).Should().Be(1);
+        PostCount(DbsPath).Should().Be(0);
+    }
+
+    /// <summary>
+    /// Tests that exporting live state maps numeric ports only, drops non-positive and non-numeric ports,
+    /// and defaults an empty branch to <c>main</c>.
+    /// </summary>
+    [Fact]
+    public async Task ExportCurrentStateAsync_ShouldMapPortsAndDefaultBranch()
+    {
+        SeedLiveState(
+            apps:
+            [
+                new ApplicationDeployment
+                {
+                    Id = 1,
+                    Name = "api",
+                    Repository = "https://example.com/api.git",
+                    Branch = string.Empty,
+                    Ports = ["8080", "abc", "0", "443", "-5"],
+                    HealthCheckUrl = "https://example.com/health",
+                    HealthCheckIntervalSeconds = 45
+                }
+            ],
+            dbs:
+            [
+                new DatabaseConfiguration
+                {
+                    Id = 2,
+                    Name = "main-db",
+                    Type = DatabaseType.PostgreSQL,
+                    Version = string.Empty,
+                    MaxConnections = 50,
+                    EnableBackups = false
+                }
+            ]);
+
+        var result = await _engine.ExportCurrentStateAsync();
+
+        result.Success.Should().BeTrue();
+        var exported = result.Data!;
+
+        var app = exported.Applications.Should().ContainSingle().Subject;
+        app.Branch.Should().Be("main");
+        app.Ports.Should().Equal(8080, 443);
+        app.HealthCheck!.Url.Should().Be("https://example.com/health");
+        app.HealthCheck.IntervalSeconds.Should().Be(45);
+
+        var db = exported.Databases.Should().ContainSingle().Subject;
+        db.Version.Should().BeNull();
+        db.Backup!.Enabled.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// Tests that a template serialised with <see cref="InfrastructureTemplateEngine.SerializeToYaml"/> loads back
+    /// through <see cref="InfrastructureTemplateEngine.LoadTemplateAsync"/> with the same content.
+    /// </summary>
+    [Fact]
+    public async Task SerializeToYaml_ShouldRoundTripThroughLoadTemplateAsync()
+    {
+        SeedLiveState(
+            apps: [LiveApp(1, "api", "https://example.com/api.git", "release")],
+            dbs: [LiveDb(2, "main-db")]);
+
+        var exported = await _engine.ExportCurrentStateAsync();
+        var yaml = InfrastructureTemplateEngine.SerializeToYaml(exported.Data!);
+
+        yaml.Should().Contain("applications:");
+        yaml.Should().Contain("databases:");
+
+        await WithTempFileAsync(yaml, async path =>
+        {
+            var loaded = await _engine.LoadTemplateAsync(path);
+
+            loaded.Success.Should().BeTrue();
+            var template = loaded.Data!;
+            template.Metadata.Name.Should().Be(exported.Data!.Metadata.Name);
+            var app = template.Applications.Should().ContainSingle().Subject;
+            app.Name.Should().Be("api");
+            app.Repository.Should().Be("https://example.com/api.git");
+            app.Branch.Should().Be("release");
+
+            var db = template.Databases.Should().ContainSingle().Subject;
+            db.Name.Should().Be("main-db");
+            db.Type.Should().Be(DatabaseType.PostgreSQL);
+            db.Version.Should().Be("16");
+        });
+    }
+
+    // ─── Helpers for the tests above ──────────────────────────────────────────
+
+    /// <summary>
+    /// Registers canned GET responses for the applications and databases list endpoints.
+    /// </summary>
+    private void SeedLiveState(
+        IEnumerable<ApplicationDeployment>? apps = null,
+        IEnumerable<DatabaseConfiguration>? dbs = null)
+    {
+        _handler.Respond(HttpMethod.Get, AppsPath, HttpStatusCode.OK,
+            JsonSerializer.Serialize((apps ?? []).ToList()));
+        _handler.Respond(HttpMethod.Get, DbsPath, HttpStatusCode.OK,
+            JsonSerializer.Serialize((dbs ?? []).ToList()));
+    }
+
+    private static ApplicationDeployment LiveApp(int id, string name, string repository, string branch) => new()
+    {
+        Id = id,
+        Name = name,
+        Repository = repository,
+        Branch = branch
+    };
+
+    private static DatabaseConfiguration LiveDb(int id, string name) => new()
+    {
+        Id = id,
+        Name = name,
+        Type = DatabaseType.PostgreSQL,
+        Version = "16"
+    };
+
+    private static IacTemplateApplication TemplateApp(string name, string repository, string branch = "main") => new()
+    {
+        Name = name,
+        Repository = repository,
+        Branch = branch,
+        EnvironmentId = "env-1",
+        Ports = [3000]
+    };
+
+    private static IacTemplateDatabase TemplateDb(string name) => new()
+    {
+        Name = name,
+        Type = DatabaseType.PostgreSQL
+    };
+
+    /// <summary>
+    /// Template with a new application followed by two new databases, used by the FailFast tests.
+    /// Applications are reconciled before databases, so the database order is alpha-db then beta-db.
+    /// </summary>
+    private static InfrastructureTemplate FailFastTemplate() => new()
+    {
+        Metadata = new IacTemplateMetadata { Name = "failfast-stack" },
+        Applications = [TemplateApp("web", "https://example.com/web.git")],
+        Databases = [TemplateDb("alpha-db"), TemplateDb("beta-db")]
+    };
+
+    private static Dictionary<string, string?> NoRootPasswords() => new()
+    {
+        ["COOLIFY_DB_ALPHA_DB_ROOT_PASSWORD"] = null,
+        ["COOLIFY_DB_BETA_DB_ROOT_PASSWORD"] = null
+    };
+
+    private IEnumerable<HttpRequestMessage> NonGetRequests() =>
+        _handler.Requests.Where(r => r.Method != HttpMethod.Get);
+
+    private int PostCount(string path) =>
+        _handler.Requests.Count(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == path);
+
+    /// <summary>
+    /// Sets the given environment variables (a null value removes the variable), runs the action,
+    /// and restores the original values even when the action throws.
+    /// </summary>
+    private static async Task<T> WithEnvironmentAsync<T>(
+        IReadOnlyDictionary<string, string?> variables,
+        Func<Task<T>> action)
+    {
+        var originals = variables.Keys.ToDictionary(k => k, k => System.Environment.GetEnvironmentVariable(k));
+        try
+        {
+            foreach (var (name, value) in variables)
+                System.Environment.SetEnvironmentVariable(name, value);
+
+            return await action();
+        }
+        finally
+        {
+            foreach (var (name, value) in originals)
+                System.Environment.SetEnvironmentVariable(name, value);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/> to a temporary YAML file, runs the action with its path,
+    /// and deletes the file afterwards.
+    /// </summary>
+    private static async Task WithTempFileAsync(string content, Func<string, Task> action)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"template-{Guid.NewGuid():N}.yaml");
+        await File.WriteAllTextAsync(path, content);
+        try
+        {
+            await action(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static InfrastructureTemplate CreateTemplate() => new()
