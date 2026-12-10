@@ -113,4 +113,9 @@
 <Compile Include="DeploymentWatcherTests.cs" />
 </ItemGroup>
 
+<!-- resilience policy retry, timeout and circuit-breaker behaviour -->
+<ItemGroup>
+<Compile Include="ResiliencePolicyTests.cs" />
+</ItemGroup>
+
 </Project>
