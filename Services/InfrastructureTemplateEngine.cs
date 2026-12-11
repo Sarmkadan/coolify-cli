@@ -639,6 +639,10 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
             return DryRunOperation("Application", spec.Name, action);
         }
 
+        var envError = ValidateEnvironment(spec.Environment);
+        if (envError is not null)
+            return FailedOperation("Application", spec.Name, action, envError);
+
         var envId = spec.EnvironmentId
             ?? System.Environment.GetEnvironmentVariable("COOLIFY_ENVIRONMENT_ID")
             ?? string.Empty;
@@ -656,7 +660,8 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
             StartCommand             = start,
             Ports                    = spec.Ports.Select(p => p.ToString()).ToList(),
             HealthCheckUrl           = spec.HealthCheck?.Url,
-            HealthCheckIntervalSeconds = spec.HealthCheck?.IntervalSeconds ?? 30
+            HealthCheckIntervalSeconds = spec.HealthCheck?.IntervalSeconds ?? 30,
+            EnvironmentVariables     = new(spec.Environment)
         };
 
         var result = await _appService.CreateApplicationAsync(deployment);
@@ -679,6 +684,10 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
             return DryRunOperation("Application", spec.Name, action);
         }
 
+        var envError = ValidateEnvironment(spec.Environment);
+        if (envError is not null)
+            return FailedOperation("Application", spec.Name, action, envError);
+
         var listResult = await _appService.GetAllApplicationsAsync();
         var live = listResult.Data?.FirstOrDefault(
             a => string.Equals(a.Name, spec.Name, StringComparison.OrdinalIgnoreCase));
@@ -698,6 +707,10 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
 
         if (!string.IsNullOrWhiteSpace(spec.StartCommand))
             live.StartCommand = spec.StartCommand;
+
+        // Template values win for the keys it declares; live-only keys are left in place.
+        foreach (var (key, value) in spec.Environment)
+            live.EnvironmentVariables[key] = value;
 
         var result = await _appService.UpdateApplicationAsync(live.Id, live);
 
@@ -852,6 +865,24 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
     {
         var envKey = $"COOLIFY_DB_{SanitiseName(dbName)}_{secretSuffix}";
         return System.Environment.GetEnvironmentVariable(envKey) ?? string.Empty;
+    }
+
+    /// <summary>
+    /// Runs the template's environment variables through the batch validator. Returns the violation
+    /// text (key names and rules only, never values) or null when the batch is valid.
+    /// </summary>
+    private static string? ValidateEnvironment(IReadOnlyDictionary<string, string> environment)
+    {
+        try
+        {
+            EnvironmentVariableBatchValidator.ValidateOrThrow(
+                environment.Select(kv => new EnvVarEntry(kv.Key, kv.Value)));
+            return null;
+        }
+        catch (EnvVarValidationException ex)
+        {
+            return ex.Message;
+        }
     }
 
     private static string SanitiseName(string name) =>

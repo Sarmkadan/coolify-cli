@@ -544,6 +544,179 @@ public class InfrastructureTemplateEngineTests
     }
 
     /// <summary>
+    /// Tests that environment variables declared on a new application are sent in the create request,
+    /// and that their values are never written to the logger.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldSendEnvironmentVariables_WhenCreatingApplication()
+    {
+        const string secretValue = "marker-value-7731";
+        SeedLiveState();
+        _handler.Respond(HttpMethod.Post, AppsPath, HttpStatusCode.OK, "{\"id\":5,\"name\":\"web\"}");
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "env-create-stack" },
+            Applications =
+            [
+                TemplateApp("web", "https://example.com/web.git") with
+                {
+                    Environment = new() { ["NODE_ENV"] = "production", ["API_KEY_VALUE"] = secretValue }
+                }
+            ]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Data!.Operations.Should().ContainSingle()
+            .Which.Succeeded.Should().BeTrue();
+        SentEnvironment(HttpMethod.Post, AppsPath).Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["NODE_ENV"] = "production",
+            ["API_KEY_VALUE"] = secretValue
+        });
+        _loggerMock.Invocations.SelectMany(i => i.Arguments)
+            .Select(a => a?.ToString() ?? string.Empty)
+            .Should().NotContain(text => text.Contains(secretValue, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Tests that updating an application merges template variables over the live ones: template values
+    /// win for declared keys, and live-only keys are kept in the update request.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldMergeTemplateVariablesOverLive_WhenUpdatingApplication()
+    {
+        var live = MatchingLiveApp();
+        live.EnvironmentId = "env-1";
+        live.EnvironmentVariables = new() { ["NODE_ENV"] = "development", ["LEGACY_FLAG"] = "on" };
+        SeedLiveState(apps: [live]);
+        _handler.Respond(HttpMethod.Put, "/api/v1/applications/1", HttpStatusCode.OK,
+            "{\"id\":1,\"name\":\"web\"}");
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "env-update-stack" },
+            Applications =
+            [
+                MatchingTemplateApp() with
+                {
+                    Branch = "release", // differs from live, so the application is Modified
+                    Environment = new() { ["NODE_ENV"] = "production", ["PORT"] = "8080" }
+                }
+            ]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Data!.Operations.Should().ContainSingle()
+            .Which.Succeeded.Should().BeTrue();
+        SentEnvironment(HttpMethod.Put, "/api/v1/applications/1").Should().BeEquivalentTo(new Dictionary<string, string>
+        {
+            ["NODE_ENV"] = "production",
+            ["PORT"] = "8080",
+            ["LEGACY_FLAG"] = "on"
+        });
+    }
+
+    /// <summary>
+    /// Tests that an invalid environment key on a new application fails that operation without any write.
+    /// </summary>
+    [Theory]
+    [InlineData("BAD-KEY")]
+    [InlineData("SERVICE_FQDN_WEB")]
+    public async Task ApplyTemplateAsync_ShouldFailOperationAndSendNothing_WhenCreatedEnvironmentKeyIsInvalid(string key)
+    {
+        SeedLiveState();
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "env-invalid-create" },
+            Applications =
+            [
+                TemplateApp("web", "https://example.com/web.git") with
+                {
+                    Environment = new() { [key] = "value" }
+                }
+            ]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template);
+
+        result.Success.Should().BeTrue();
+        var operation = result.Data!.Operations.Should().ContainSingle().Subject;
+        operation.Succeeded.Should().BeFalse();
+        operation.Message.Should().Contain(key);
+        NonGetRequests().Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that an invalid environment key on an existing application fails that operation without any write.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldFailOperationAndSendNothing_WhenUpdatedEnvironmentKeyIsInvalid()
+    {
+        var live = MatchingLiveApp();
+        live.EnvironmentId = "env-1";
+        SeedLiveState(apps: [live]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "env-invalid-update" },
+            Applications =
+            [
+                MatchingTemplateApp() with
+                {
+                    Branch = "release",
+                    Environment = new() { ["1BAD"] = "value" }
+                }
+            ]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template);
+
+        result.Success.Should().BeTrue();
+        var operation = result.Data!.Operations.Should().ContainSingle().Subject;
+        operation.Succeeded.Should().BeFalse();
+        operation.Message.Should().Contain("1BAD");
+        NonGetRequests().Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Tests that a dry run with environment variables on both a create and an update sends no writes.
+    /// </summary>
+    [Fact]
+    public async Task ApplyTemplateAsync_ShouldSendNoWrites_WhenDryRunWithEnvironmentVariables()
+    {
+        SeedLiveState(apps: [LiveApp(1, "api", "https://example.com/api.git", "develop")]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "env-dry-run" },
+            Applications =
+            [
+                TemplateApp("web", "https://example.com/web.git") with
+                {
+                    Environment = new() { ["NODE_ENV"] = "production" }
+                },
+                TemplateApp("api", "https://example.com/api.git", "main") with
+                {
+                    Environment = new() { ["LOG_LEVEL"] = "info" }
+                }
+            ]
+        };
+
+        var result = await _engine.ApplyTemplateAsync(template, new IacTemplateOptions { DryRun = true });
+
+        result.Success.Should().BeTrue();
+        result.Data!.Operations.Should().HaveCount(2)
+            .And.OnlyContain(o => o.Succeeded && o.Message == "Dry run — no changes applied");
+        NonGetRequests().Should().BeEmpty();
+    }
+
+    /// <summary>
     /// Tests that an invalid template is rejected with 422 before any live state is read or changed.
     /// </summary>
     [Fact]
@@ -920,6 +1093,16 @@ public class InfrastructureTemplateEngineTests
     private IEnumerable<HttpRequestMessage> NonGetRequests() =>
         _handler.Requests.Where(r => r.Method != HttpMethod.Get);
 
+    /// <summary>
+    /// Returns the environment variables object from the last request with the given method and path.
+    /// </summary>
+    private Dictionary<string, string>? SentEnvironment(HttpMethod method, string path)
+    {
+        var request = _handler.Requests.Last(r => r.Method == method && r.RequestUri!.AbsolutePath == path);
+        using var doc = JsonDocument.Parse(_handler.Bodies[request]);
+        return doc.RootElement.GetProperty("environmentVariables").Deserialize<Dictionary<string, string>>();
+    }
+
     private int PostCount(string path) =>
         _handler.Requests.Count(r => r.Method == HttpMethod.Post && r.RequestUri!.AbsolutePath == path);
 
@@ -984,25 +1167,31 @@ public class InfrastructureTemplateEngineTests
         /// <summary>Every request received, in order.</summary>
         public List<HttpRequestMessage> Requests { get; } = new();
 
+        /// <summary>The JSON body of each request that carried content, keyed by the request.</summary>
+        public Dictionary<HttpRequestMessage, string> Bodies { get; } = new(ReferenceEqualityComparer.Instance);
+
         /// <summary>Registers a canned response for the given method and path.</summary>
         public void Respond(HttpMethod method, string path, HttpStatusCode status, string body) =>
             _routes[(method.Method, path)] = (status, body);
 
         /// <inheritdoc/>
-        protected override Task<HttpResponseMessage> SendAsync(
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             Requests.Add(request);
 
+            if (request.Content is not null)
+                Bodies[request] = await request.Content.ReadAsStringAsync(cancellationToken);
+
             var key = (request.Method.Method, request.RequestUri!.AbsolutePath);
             if (!_routes.TryGetValue(key, out var route))
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
 
-            return Task.FromResult(new HttpResponseMessage(route.Status)
+            return new HttpResponseMessage(route.Status)
             {
                 Content = new StringContent(route.Body, Encoding.UTF8, "application/json")
-            });
+            };
         }
     }
 }
