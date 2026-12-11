@@ -36,15 +36,14 @@ public static class InfrastructureCommands
         ILogger logger)
     {
         var engine = IacServiceExtensions.CreateTemplateEngine(appService, dbService, logger);
-        var resolver = new TemplateVariableResolver(logger);
 
         var iacCommand = new Command(
             "iac",
             "Manage infrastructure as declarative YAML templates (infrastructure-as-code)");
 
-        iacCommand.Add(CreateApplyCommand(engine, resolver, logger));
-        iacCommand.Add(CreateValidateCommand(engine, resolver, logger));
-        iacCommand.Add(CreateDiffCommand(engine, resolver, logger));
+        iacCommand.Add(CreateApplyCommand(engine, logger));
+        iacCommand.Add(CreateValidateCommand(engine, logger));
+        iacCommand.Add(CreateDiffCommand(engine, logger));
         iacCommand.Add(CreateExportCommand(engine, logger));
         iacCommand.Add(CreateInitCommand(logger));
 
@@ -59,7 +58,6 @@ public static class InfrastructureCommands
     /// </summary>
     private static Command CreateApplyCommand(
         IInfrastructureTemplateEngine engine,
-        TemplateVariableResolver resolver,
         ILogger logger)
     {
         var fileArg = new Argument<string>("file") { Description = "Path to the YAML infrastructure template to apply" };
@@ -67,12 +65,14 @@ public static class InfrastructureCommands
         var yesOpt = new Option<bool>("--yes", ["-y"]) { Description = "Skip the confirmation prompt before applying" };
         var ciOpt = new Option<bool>("--ci") { Description = "Use CI-optimised options: auto-approve, JSON output, fail-fast" };
         var fmtOpt = new Option<string>("--format", ["-f"]) { Description = "Output format: text (default) | json", DefaultValueFactory = _ => "text" };
+        var envFileOpt = CreateEnvFileOption();
+        var varOpt = CreateVarOption();
 
         var cmd = new Command(
             "apply",
             "Reconcile the live Coolify environment to match a declarative template")
         {
-            fileArg, dryOpt, yesOpt, ciOpt, fmtOpt
+            fileArg, dryOpt, yesOpt, ciOpt, fmtOpt, envFileOpt, varOpt
         };
 
         cmd.SetAction(async (parseResult, ct) =>
@@ -83,9 +83,18 @@ public static class InfrastructureCommands
             var ci = parseResult.GetValue(ciOpt);
             var fmt = parseResult.GetValue(fmtOpt);
             var fmtSpecified = parseResult.GetResult(fmtOpt) is { Implicit: false };
+            var envFiles = parseResult.GetValue(envFileOpt);
+            var vars = parseResult.GetValue(varOpt);
             try
             {
                 var options = IacApplyOptionsBuilder.BuildApplyOptions(dry, yes, ci, fmt, fmtSpecified);
+
+                var (resolver, resolverError) = IacVariableResolverBuilder.Build(envFiles, vars, logger);
+                if (resolver is null)
+                {
+                    logger.Error(resolverError!);
+                    return Constants.ExitCodes.ValidationError;
+                }
 
                 var loadResult = await engine.LoadWithVariablesAsync(file!, resolver, ct);
                 if (!loadResult.Success)
@@ -145,26 +154,38 @@ public static class InfrastructureCommands
     /// </summary>
     private static Command CreateValidateCommand(
         IInfrastructureTemplateEngine engine,
-        TemplateVariableResolver resolver,
         ILogger logger)
     {
         var fileArg = new Argument<string>("file") { Description = "Path to the YAML infrastructure template to validate" };
         var fmtOpt = new Option<string>("--format", ["-f"]) { Description = "Output format: text (default) | json", DefaultValueFactory = _ => "text" };
+        var envFileOpt = CreateEnvFileOption();
+        var varOpt = CreateVarOption();
 
         var cmd = new Command(
             "validate",
             "Validate a template structure and emit errors/warnings without applying it")
         {
-            fileArg, fmtOpt
+            fileArg, fmtOpt, envFileOpt, varOpt
         };
 
         cmd.SetAction(async (parseResult, ct) =>
         {
             var file = parseResult.GetValue(fileArg);
             var fmt = parseResult.GetValue(fmtOpt);
+            var envFiles = parseResult.GetValue(envFileOpt);
+            var vars = parseResult.GetValue(varOpt);
             try
             {
                 var options = new IacTemplateOptions { OutputFormat = fmt! };
+
+                var (resolver, resolverError) = IacVariableResolverBuilder.Build(envFiles, vars, logger);
+                if (resolver is null)
+                {
+                    logger.Error(resolverError!);
+                    System.Environment.Exit(Constants.ExitCodes.ValidationError);
+                    return;
+                }
+
                 var loadResult = await engine.LoadWithVariablesAsync(file!, resolver);
 
                 if (!loadResult.Success)
@@ -200,26 +221,38 @@ public static class InfrastructureCommands
     /// </summary>
     private static Command CreateDiffCommand(
         IInfrastructureTemplateEngine engine,
-        TemplateVariableResolver resolver,
         ILogger logger)
     {
         var fileArg = new Argument<string>("file") { Description = "Path to the YAML infrastructure template to diff" };
         var fmtOpt = new Option<string>("--format", ["-f"]) { Description = "Output format: text (default) | json", DefaultValueFactory = _ => "text" };
+        var envFileOpt = CreateEnvFileOption();
+        var varOpt = CreateVarOption();
 
         var cmd = new Command(
             "diff",
             "Show resource-level differences between a template and the live Coolify environment")
         {
-            fileArg, fmtOpt
+            fileArg, fmtOpt, envFileOpt, varOpt
         };
 
         cmd.SetAction(async (parseResult, ct) =>
         {
             var file = parseResult.GetValue(fileArg);
             var fmt = parseResult.GetValue(fmtOpt);
+            var envFiles = parseResult.GetValue(envFileOpt);
+            var vars = parseResult.GetValue(varOpt);
             try
             {
                 var options = new IacTemplateOptions { OutputFormat = fmt!, ShowDiff = true };
+
+                var (resolver, resolverError) = IacVariableResolverBuilder.Build(envFiles, vars, logger);
+                if (resolver is null)
+                {
+                    logger.Error(resolverError!);
+                    System.Environment.Exit(Constants.ExitCodes.ValidationError);
+                    return;
+                }
+
                 var loadResult = await engine.LoadWithVariablesAsync(file!, resolver);
 
                 if (!loadResult.Success)
@@ -255,6 +288,28 @@ public static class InfrastructureCommands
 
         return cmd;
     }
+
+    // ─── shared template variable options ─────────────────────────────────────
+
+    /// <summary>
+    /// Creates the repeatable <c>--env-file</c> option shared by <c>iac apply</c>, <c>validate</c>
+    /// and <c>diff</c>. Each path is parsed by <see cref="IacVariableResolverBuilder"/>.
+    /// </summary>
+    private static Option<string[]> CreateEnvFileOption() =>
+        new("--env-file")
+        {
+            Description = "Load KEY=VALUE template variables from a .env file; repeatable, later files win"
+        };
+
+    /// <summary>
+    /// Creates the repeatable <c>--var KEY=VALUE</c> option shared by <c>iac apply</c>, <c>validate</c>
+    /// and <c>diff</c>. Entries take precedence over <c>--env-file</c> and the process environment.
+    /// </summary>
+    private static Option<string[]> CreateVarOption() =>
+        new("--var")
+        {
+            Description = "Set a template variable as KEY=VALUE; repeatable, overrides --env-file and the environment"
+        };
 
     // ─── export ───────────────────────────────────────────────────────────────
 

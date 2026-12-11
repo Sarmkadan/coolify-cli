@@ -119,6 +119,13 @@
 <Compile Include="ResiliencePolicyTests.cs" />
 </ItemGroup>
 
+<!-- iac env-file and var resolver construction and precedence -->
+<ItemGroup>
+<Compile Include="../../Commands/IacVariableResolverBuilder.cs" />
+<Compile Include="../../Services/TemplateVariableResolver.cs" />
+<Compile Include="IacVariableResolverBuilderTests.cs" />
+</ItemGroup>
+
 <!-- health check service summary, bulk, history, alerts and monitoring -->
 <ItemGroup>
 <Compile Include="../../Services/HealthCheckService.cs" />
