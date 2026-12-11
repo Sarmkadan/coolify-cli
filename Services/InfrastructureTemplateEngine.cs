@@ -522,6 +522,22 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
             !string.Equals(hcUrl, live.HealthCheckUrl, StringComparison.OrdinalIgnoreCase))
             changes.Add($"healthCheck.url: '{live.HealthCheckUrl}' → '{hcUrl}'");
 
+        if (spec.HealthCheck is { } hc && hc.IntervalSeconds != live.HealthCheckIntervalSeconds)
+            changes.Add($"healthCheck.intervalSeconds: {live.HealthCheckIntervalSeconds} → {hc.IntervalSeconds}");
+
+        // Port order carries no meaning; live ports are strings, template ports are ints.
+        var specPorts = spec.Ports.Select(p => p.ToString()).ToHashSet(StringComparer.Ordinal);
+        if (!specPorts.SetEquals(live.Ports))
+            changes.Add($"ports: [{string.Join(", ", live.Ports)}] → [{string.Join(", ", spec.Ports)}]");
+
+        if (!string.IsNullOrWhiteSpace(spec.BuildCommand) &&
+            !string.Equals(spec.BuildCommand, live.BuildCommand, StringComparison.Ordinal))
+            changes.Add($"buildCommand: '{live.BuildCommand}' → '{spec.BuildCommand}'");
+
+        if (!string.IsNullOrWhiteSpace(spec.StartCommand) &&
+            !string.Equals(spec.StartCommand, live.StartCommand, StringComparison.Ordinal))
+            changes.Add($"startCommand: '{live.StartCommand}' → '{spec.StartCommand}'");
+
         return changes;
     }
 
@@ -538,8 +554,22 @@ public sealed class InfrastructureTemplateEngine : IInfrastructureTemplateEngine
             spec.ConnectionTimeoutSeconds.Value != live.ConnectionTimeoutSeconds)
             changes.Add($"connectionTimeoutSeconds: {live.ConnectionTimeoutSeconds} → {spec.ConnectionTimeoutSeconds}");
 
-        if (spec.Backup is { Enabled: true } bk && bk.RetentionDays != live.BackupRetentionDays)
-            changes.Add($"backup.retentionDays: {live.BackupRetentionDays} → {bk.RetentionDays}");
+        if (!string.IsNullOrWhiteSpace(spec.Version) &&
+            !string.Equals(spec.Version, live.Version, StringComparison.OrdinalIgnoreCase))
+            changes.Add($"version: '{live.Version}' → '{spec.Version}'");
+
+        if (spec.Backup is { } bk)
+        {
+            if (bk.Enabled != live.EnableBackups)
+                changes.Add($"backup.enabled: {live.EnableBackups} → {bk.Enabled}");
+
+            if (bk.RetentionDays != live.BackupRetentionDays)
+                changes.Add($"backup.retentionDays: {live.BackupRetentionDays} → {bk.RetentionDays}");
+
+            if (!string.IsNullOrWhiteSpace(bk.Schedule) &&
+                !string.Equals(bk.Schedule, live.BackupSchedule, StringComparison.Ordinal))
+                changes.Add($"backup.schedule: '{live.BackupSchedule}' → '{bk.Schedule}'");
+        }
 
         return changes;
     }

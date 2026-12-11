@@ -298,6 +298,218 @@ public class InfrastructureTemplateEngineTests
     }
 
     /// <summary>
+    /// Tests that a template whose every compared field matches the live resources yields no Modified entries.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportNoModifications_WhenTemplateMatchesLive()
+    {
+        SeedLiveState(apps: [MatchingLiveApp()], dbs: [MatchingLiveDb()]);
+
+        var template = new InfrastructureTemplate
+        {
+            Metadata = new IacTemplateMetadata { Name = "synced-stack" },
+            Applications = [MatchingTemplateApp()],
+            Databases = [MatchingTemplateDb()]
+        };
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Data!.Modified.Should().BeEmpty();
+        result.Data.Unchanged.Select(e => e.Name).Should().Equal("web", "pg-main");
+    }
+
+    /// <summary>
+    /// Tests that the same set of ports listed in a different order is not reported as drift.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldIgnorePortOrder_WhenPortSetsMatch()
+    {
+        var live = MatchingLiveApp();
+        live.Ports = ["8080", "3000"];
+        SeedLiveState(apps: [live]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with { Ports = [3000, 8080] });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        result.Success.Should().BeTrue();
+        result.Data!.Modified.Should().BeEmpty();
+        result.Data.Unchanged.Select(e => e.Name).Should().Equal("web");
+    }
+
+    /// <summary>
+    /// Tests that a changed port set is reported as a Modified application with the old and new ports.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenPortsDiffer()
+    {
+        SeedLiveState(apps: [MatchingLiveApp()]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with { Ports = [3000, 9090] });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.Name.Should().Be("web");
+        entry.ChangeDescription.Should().Be("ports: [3000] → [3000, 9090]");
+    }
+
+    /// <summary>
+    /// Tests that a changed build command is reported as a Modified application.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenBuildCommandDiffers()
+    {
+        SeedLiveState(apps: [MatchingLiveApp()]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with { BuildCommand = "npm run build" });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Be("buildCommand: 'npm ci' → 'npm run build'");
+    }
+
+    /// <summary>
+    /// Tests that a changed start command is reported as a Modified application.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenStartCommandDiffers()
+    {
+        SeedLiveState(apps: [MatchingLiveApp()]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with { StartCommand = "node dist/server.js" });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Be("startCommand: 'npm start' → 'node dist/server.js'");
+    }
+
+    /// <summary>
+    /// Tests that a changed health-check interval is reported as a Modified application.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenHealthCheckIntervalDiffers()
+    {
+        SeedLiveState(apps: [MatchingLiveApp()]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with
+        {
+            HealthCheck = new IacHealthCheckSpec { Url = "/health", IntervalSeconds = 60 }
+        });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Be("healthCheck.intervalSeconds: 30 → 60");
+    }
+
+    /// <summary>
+    /// Tests that build command, start command and health-check interval are not compared when the template omits them,
+    /// matching what apply writes.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldNotReportOmittedCommandsOrHealthCheck()
+    {
+        var live = MatchingLiveApp();
+        live.HealthCheckIntervalSeconds = 45;
+        SeedLiveState(apps: [live]);
+
+        var template = SingleResourceStack(app: MatchingTemplateApp() with
+        {
+            BuildCommand = null,
+            StartCommand = null,
+            HealthCheck = null
+        });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        result.Data!.Modified.Should().BeEmpty();
+        result.Data.Unchanged.Select(e => e.Name).Should().Equal("web");
+    }
+
+    /// <summary>
+    /// Tests that enabling backups in the template is reported as a Modified database.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenBackupEnabledDiffers()
+    {
+        var live = MatchingLiveDb();
+        live.EnableBackups = false;
+        SeedLiveState(dbs: [live]);
+
+        var template = SingleResourceStack(db: MatchingTemplateDb() with
+        {
+            Backup = new IacBackupSpec { Enabled = true, RetentionDays = 30, Schedule = "0 2 * * *" }
+        });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ResourceType.Should().Be("Database");
+        entry.ChangeDescription.Should().Be("backup.enabled: False → True");
+    }
+
+    /// <summary>
+    /// Tests that a changed backup schedule is reported as a Modified database.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenBackupScheduleDiffers()
+    {
+        SeedLiveState(dbs: [MatchingLiveDb()]);
+
+        var template = SingleResourceStack(db: MatchingTemplateDb() with
+        {
+            Backup = new IacBackupSpec { Enabled = true, RetentionDays = 30, Schedule = "0 3 * * *" }
+        });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Be("backup.schedule: '0 2 * * *' → '0 3 * * *'");
+    }
+
+    /// <summary>
+    /// Tests that retention drift is reported even when backups are disabled, because apply writes retention whenever a backup block is present.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenRetentionDiffersWhileBackupsDisabled()
+    {
+        var live = MatchingLiveDb();
+        live.EnableBackups = false;
+        live.BackupRetentionDays = 7;
+        SeedLiveState(dbs: [live]);
+
+        var template = SingleResourceStack(db: MatchingTemplateDb() with
+        {
+            Backup = new IacBackupSpec { Enabled = false, RetentionDays = 14 }
+        });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Contain("backup.retentionDays: 7 → 14");
+    }
+
+    /// <summary>
+    /// Tests that a changed database version is reported as a Modified database.
+    /// </summary>
+    [Fact]
+    public async Task ComputeDiffAsync_ShouldReportModified_WhenDatabaseVersionDiffers()
+    {
+        SeedLiveState(dbs: [MatchingLiveDb()]);
+
+        var template = SingleResourceStack(db: MatchingTemplateDb() with { Version = "17" });
+
+        var result = await _engine.ComputeDiffAsync(template);
+
+        var entry = result.Data!.Modified.Should().ContainSingle().Subject;
+        entry.ChangeDescription.Should().Be("version: '16' → '17'");
+    }
+
+    /// <summary>
     /// Tests that a dry run reports one operation per pending change and sends no POST or PUT requests.
     /// </summary>
     [Fact]
@@ -590,7 +802,79 @@ public class InfrastructureTemplateEngineTests
         Id = id,
         Name = name,
         Repository = repository,
-        Branch = branch
+        Branch = branch,
+        Ports = ["3000"]
+    };
+
+    /// <summary>
+    /// Live application whose compared fields all match <see cref="MatchingTemplateApp"/>.
+    /// </summary>
+    private static ApplicationDeployment MatchingLiveApp() => new()
+    {
+        Id = 1,
+        Name = "web",
+        Repository = "https://example.com/web.git",
+        Branch = "main",
+        Ports = ["3000"],
+        BuildCommand = "npm ci",
+        StartCommand = "npm start",
+        HealthCheckUrl = "/health",
+        HealthCheckIntervalSeconds = 30
+    };
+
+    /// <summary>
+    /// Template application whose compared fields all match <see cref="MatchingLiveApp"/>.
+    /// </summary>
+    private static IacTemplateApplication MatchingTemplateApp() => new()
+    {
+        Name = "web",
+        Repository = "https://example.com/web.git",
+        Branch = "main",
+        EnvironmentId = "env-1",
+        Ports = [3000],
+        BuildCommand = "npm ci",
+        StartCommand = "npm start",
+        HealthCheck = new IacHealthCheckSpec { Url = "/health", IntervalSeconds = 30 }
+    };
+
+    /// <summary>
+    /// Live database whose compared fields all match <see cref="MatchingTemplateDb"/>.
+    /// </summary>
+    private static DatabaseConfiguration MatchingLiveDb() => new()
+    {
+        Id = 2,
+        Name = "pg-main",
+        Type = DatabaseType.PostgreSQL,
+        Version = "16",
+        MaxConnections = 100,
+        ConnectionTimeoutSeconds = 30,
+        EnableBackups = true,
+        BackupRetentionDays = 30,
+        BackupSchedule = "0 2 * * *"
+    };
+
+    /// <summary>
+    /// Template database whose compared fields all match <see cref="MatchingLiveDb"/>.
+    /// </summary>
+    private static IacTemplateDatabase MatchingTemplateDb() => new()
+    {
+        Name = "pg-main",
+        Type = DatabaseType.PostgreSQL,
+        Version = "16",
+        MaxConnections = 100,
+        Backup = new IacBackupSpec { Enabled = true, RetentionDays = 30, Schedule = "0 2 * * *" }
+    };
+
+    /// <summary>
+    /// Template containing at most one application and one database, for single-resource diff tests.
+    /// </summary>
+    private static InfrastructureTemplate SingleResourceStack(
+        IacTemplateApplication? app = null,
+        IacTemplateDatabase? db = null) => new()
+    {
+        Metadata = new IacTemplateMetadata { Name = "drift-stack" },
+        Applications = app is null ? [] : [app],
+        Databases = db is null ? [] : [db]
     };
 
     private static DatabaseConfiguration LiveDb(int id, string name) => new()
