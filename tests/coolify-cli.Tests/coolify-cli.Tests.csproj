@@ -119,4 +119,11 @@
 <Compile Include="ResiliencePolicyTests.cs" />
 </ItemGroup>
 
+<!-- health check service summary, bulk, history, alerts and monitoring -->
+<ItemGroup>
+<Compile Include="../../Services/HealthCheckService.cs" />
+<Compile Include="../../Models/HealthSummary.cs" />
+<Compile Include="HealthCheckServiceTests.cs" />
+</ItemGroup>
+
 </Project>
